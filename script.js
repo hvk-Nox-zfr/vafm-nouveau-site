@@ -3578,7 +3578,7 @@ async function spinWheel() {
 
 // ============================================================================
 // Fonction partagée pour sauvegarder des champs sur l'utilisateur connecté
-// (points, last_spin, last_time_bonus_*...) — évite de dupliquer la logique
+// (points, last_spin...) — évite de dupliquer la logique
 // fetch + synchronisation localStorage/appState à chaque nouvelle récompense.
 // ============================================================================
 async function updateUserPocketBase(userId, fields) {
@@ -3647,111 +3647,6 @@ async function finalizeSpin(reward, spinBtn, resultDiv, userId) {
   }
 }
 
-// ============================================================================
-// RÉCOMPENSES "TEMPS PASSÉ SUR LE SITE"
-// ============================================================================
-const VAFM_TIME_REWARDS = [
-  { seconds: 90, points: 100, field: 'last_time_bonus_90', claiming: false, claimedInSession: false },
-  { seconds: 180, points: 200, field: 'last_time_bonus_180', claiming: false, claimedInSession: false }
-];
-
-let vafmActiveSeconds = 0;
-let vafmTimeRewardTimer = null;
-
-function initTimeOnSiteRewards() {
-  if (!getPbAuth()) return; // réservé aux membres connectés
-
-  if (vafmTimeRewardTimer) clearInterval(vafmTimeRewardTimer);
-  vafmActiveSeconds = 0;
-
-  VAFM_TIME_REWARDS.forEach(r => {
-    r.claiming = false;
-    r.claimedInSession = false;
-  });
-
-  vafmTimeRewardTimer = setInterval(() => {
-    // Premier plan uniquement
-    if (document.visibilityState !== 'visible' || !document.hasFocus()) return;
-    vafmActiveSeconds += 1;
-    checkTimeOnSiteRewards();
-  }, 1000);
-}
-
-async function checkTimeOnSiteRewards() {
-  const user = getPbAuth();
-  if (!user) return;
-
-  for (const reward of VAFM_TIME_REWARDS) {
-    // Si pas encore atteint le temps, ou déjà en train de claim, ou déjà claim cette session -> on passe
-    if (vafmActiveSeconds < reward.seconds || reward.claiming || reward.claimedInSession) continue;
-
-    // Vérification de la date enregistrée en BDD
-    const lastAward = user[reward.field] ? new Date(user[reward.field]) : null;
-    const now = new Date();
-
-    if (lastAward && (now.getTime() - lastAward.getTime()) < 24 * 60 * 60 * 1000) {
-      // Déjà obtenu sur les dernières 24h -> on verrouille pour cette session
-      reward.claimedInSession = true;
-      continue;
-    }
-
-    // Verrouillage immédiat pour éviter les exécutions parallèles aux secondes suivantes
-    reward.claiming = true;
-    
-    try {
-      const currentPoints = user.points || 0;
-      const isoNow = now.toISOString();
-
-      const updatedUser = await updateUserPocketBase(user.id, {
-        points: currentPoints + reward.points,
-        [reward.field]: isoNow
-      });
-
-      // Verrouillage de la session
-      reward.claimedInSession = true;
-
-      // Mise à jour explicite du store local PocketBase
-      if (typeof pb !== 'undefined' && pb.authStore && pb.authStore.model) {
-        pb.authStore.model[reward.field] = isoNow;
-        pb.authStore.model.points = currentPoints + reward.points;
-      } else {
-        user[reward.field] = isoNow;
-        user.points = currentPoints + reward.points;
-      }
-
-      showPointsToast(`+${reward.points} points pour ${formatDurationFr(reward.seconds)} passées sur VAFM ! 🎉`);
-      
-      if (typeof updatePointsUI === 'function') {
-        updatePointsUI();
-      }
-    } catch (err) {
-      console.error('Erreur lors de l’attribution de la récompense :', err);
-    } finally {
-      reward.claiming = false;
-    }
-  }
-}
-
-function formatDurationFr(seconds) {
-  if (seconds < 60) return `${seconds}s`;
-  const m = Math.floor(seconds / 60);
-  const s = seconds % 60;
-  return s === 0 ? `${m} min` : `${m} min ${s}s`;
-}
-
-function showPointsToast(message) {
-  let toast = document.getElementById('vafm-points-toast');
-  if (!toast) {
-    toast = document.createElement('div');
-    toast.id = 'vafm-points-toast';
-    toast.className = 'vafm-points-toast';
-    document.body.appendChild(toast);
-  }
-  toast.textContent = message;
-  toast.classList.add('show');
-  setTimeout(() => toast.classList.remove('show'), 4500);
-}
-
 function initVafmWheel() {
   drawVafmWheel();
   updatePointsUI();
@@ -3765,10 +3660,8 @@ function initVafmWheel() {
 
 if (document.readyState === 'loading') {
   document.addEventListener('DOMContentLoaded', initVafmWheel);
-  document.addEventListener('DOMContentLoaded', initTimeOnSiteRewards);
 } else {
   initVafmWheel();
-  initTimeOnSiteRewards();
 }
 
 // ===== MOT DE PASSE OUBLIÉ =====

@@ -15,12 +15,14 @@
      projecteur qui suit l'appareil, changement d'écran façon "app switch".
 
    Zéro dépendance. Débrayable : ?intro=off (ou localStorage.vafm_intro='off').
+
+   v4 : ne démarre plus tout seul. Piloté par presentation.js (vue SPA
+   « Présentation ») via VAFM_INTRO_CTRL.start() / .stop().
    ========================================================================== */
 (function () {
     'use strict';
 
-    if (window.__vafmIntro) return;
-    window.__vafmIntro = true;
+    if (window.VAFM_INTRO_CTRL) return;
 
     var off = /[?&]intro=off/.test(location.search);
     try { off = off || localStorage.getItem('vafm_intro') === 'off'; } catch (e) { /* non bloquant */ }
@@ -227,7 +229,8 @@
     /* ------------------------------ Démarrage ------------------------------ */
     function boot() {
         var content = document.getElementById('content');
-        if (!content || document.getElementById('vafm-intro')) return;
+        if (!content || document.getElementById('vafm-intro')) return null;
+        var undo = [];   // fonctions de nettoyage appelées par stop()
 
         var reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
         var LITE = (navigator.deviceMemory && navigator.deviceMemory <= 2) ||
@@ -468,6 +471,7 @@
         }
 
         function start() { if (!raf) { last = performance.now(); raf = requestAnimationFrame(frame); } }
+        undo.push(function () { visible = false; if (raf) { cancelAnimationFrame(raf); raf = 0; } });
 
         if (STATIC) {
             // Version sans animation : un seul tableau, appareil de face, titre visible
@@ -486,12 +490,20 @@
                 if (visible) start();
             }, { rootMargin: '10% 0px 10% 0px' });
             io.observe(track);
+            undo.push(function () { io.disconnect(); });
 
             var t0 = 0;
             function later() { clearTimeout(t0); t0 = setTimeout(function () { measure(); if (visible) start(); }, 120); }
             window.addEventListener('resize', later, { passive: true });
             window.addEventListener('load', later);
-            if (window.ResizeObserver) new ResizeObserver(later).observe(content);
+            var ro = null;
+            if (window.ResizeObserver) { ro = new ResizeObserver(later); ro.observe(content); }
+            undo.push(function () {
+                clearTimeout(t0);
+                window.removeEventListener('resize', later);
+                window.removeEventListener('load', later);
+                if (ro) ro.disconnect();
+            });
             render(0, 0, 0, 0, 0.016);
 
             // inclinaison souris (ordinateur)
@@ -524,8 +536,15 @@
             }
             requestAnimationFrame(step);
         }
+        function onUserScroll() { if (scrolling) cancelScroll(); }
         ['wheel', 'touchstart', 'keydown', 'mousedown'].forEach(function (ev) {
-            window.addEventListener(ev, function () { if (scrolling) cancelScroll(); }, { passive: true });
+            window.addEventListener(ev, onUserScroll, { passive: true });
+        });
+        undo.push(function () {
+            scrolling = false;
+            ['wheel', 'touchstart', 'keydown', 'mousedown'].forEach(function (ev) {
+                window.removeEventListener(ev, onUserScroll);
+            });
         });
 
         function scrollToP(p) {
@@ -620,10 +639,35 @@
         }
         // Les contenus dynamiques arrivent après le chargement : on réessaie un peu.
         var tries = 0, iv = setInterval(function () { syncAll(); if (++tries > 12) clearInterval(iv); }, 1500);
+        undo.push(function () { clearTimeout(tmr); clearInterval(iv); if (mo) mo.disconnect(); });
 
         window.VAFM_INTRO = { refresh: function () { measure(); syncAll(); }, skip: function () { scrollToY(skipTarget()); } };
+
+        // Défait tout ce que boot() a ajouté à la page
+        return function teardown() {
+            undo.forEach(function (fn) { try { fn(); } catch (e) { /* non bloquant */ } });
+            if (sec.parentNode) sec.parentNode.removeChild(sec);
+            document.documentElement.classList.remove('vi-on');
+            if (next) {
+                next.classList.remove('vi-next');
+                next.style.removeProperty('--vi-overlap');
+            }
+            delete window.VAFM_INTRO;
+        };
     }
 
-    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
-    else boot();
+    var teardownFn = null;
+    window.VAFM_INTRO_CTRL = {
+        start: function () {
+            if (teardownFn) return true;
+            teardownFn = boot();
+            return !!teardownFn;
+        },
+        stop: function () {
+            if (!teardownFn) return;
+            teardownFn();
+            teardownFn = null;
+        },
+        isRunning: function () { return !!teardownFn; }
+    };
 })();

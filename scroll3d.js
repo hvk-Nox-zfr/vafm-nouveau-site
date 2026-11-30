@@ -19,18 +19,17 @@
 (function () {
     'use strict';
 
-    if (window.__vafmScroll3d) return;
-    window.__vafmScroll3d = true;
+    if (window.VAFM_SCROLL3D) return;
 
     var reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     var off = /[?&]s3d=off/.test(location.search);
     try { off = off || localStorage.getItem('vafm_s3d') === 'off'; } catch (e) { /* non bloquant */ }
-    if (reduce || off) return;
+    // Piloté à la demande par presentation.js : VAFM_SCROLL3D.start() / .stop()
 
     function init() {
         var ROOT = document.documentElement;
         var content = document.getElementById('content');
-        if (!content) return;
+        if (!content) return null;
 
         var mqMobile = window.matchMedia('(max-width: 768px)');
         var mqFine = window.matchMedia('(hover: hover) and (pointer: fine)');
@@ -48,7 +47,7 @@
         var quality = 2;
         try { quality = Number(sessionStorage.getItem('vafm_s3d_q') || 2); } catch (e) { /* non bloquant */ }
         if (quality !== 0 && quality !== 1) quality = 2;
-        if (quality === 0) return;
+        if (quality === 0) return null;
         function cardsOn() { return quality >= 2 && !LITE && !isAdminMode(); }
 
         /* ------------------------------ Scènes ------------------------------
@@ -133,7 +132,7 @@
             for (var t = 0; t < titles.length; t++) {
                 var h = titles[t];
                 if (h.__s3d) continue;
-                if (window.getComputedStyle(h).display === 'inline') h.style.display = 'inline-block';
+                if (window.getComputedStyle(h).display === 'inline') { h.style.display = 'inline-block'; h.__s3dDisp = true; }
                 register(h, 'title', null, {
                     scene: { origin: '50% 100%', enter: { rx: -80, ty: 30 } },
                     a: 0.98, b: 0.72
@@ -433,18 +432,58 @@
         content.addEventListener('pointerleave', clearHover, { passive: true });
         if (mqMobile.addEventListener) mqMobile.addEventListener('change', later);
 
-        if (window.ResizeObserver) new ResizeObserver(later).observe(content);
+        var ro = null, mo = null;
+        if (window.ResizeObserver) { ro = new ResizeObserver(later); ro.observe(content); }
         if (window.MutationObserver) {
             // Les cartes sont créées dynamiquement (API) : on les prend en charge au fil de l'eau.
-            new MutationObserver(later).observe(content, { childList: true, subtree: true });
+            mo = new MutationObserver(later);
+            mo.observe(content, { childList: true, subtree: true });
         }
 
-        window.VAFM_SCROLL3D = { refresh: function () { scan(); measure(); } };
+        function teardown() {
+            clearTimeout(timer);
+            if (raf) cancelAnimationFrame(raf);
+            if (tiltRaf) cancelAnimationFrame(tiltRaf);
+            raf = 0; tiltRaf = 0;
+            window.removeEventListener('scroll', request);
+            window.removeEventListener('resize', later);
+            window.removeEventListener('load', later);
+            content.removeEventListener('pointermove', onPointerMove);
+            content.removeEventListener('pointerleave', clearHover);
+            if (mqMobile.removeEventListener) mqMobile.removeEventListener('change', later);
+            if (ro) ro.disconnect();
+            if (mo) mo.disconnect();
+            io.disconnect();
+            shutdown();
+            items.forEach(function (it) {
+                var el = it.el;
+                el.classList.remove('s3d-item');
+                el.style.removeProperty('--s3d-origin');
+                if (el.__s3dDisp) { el.style.display = ''; el.__s3dDisp = false; }
+                if (el.parentElement) el.parentElement.classList.remove('s3d-grid');
+                delete el.__s3d;
+            });
+            items.length = 0;
+            activeSet.clear();
+            if (bar && bar.parentNode) bar.parentNode.removeChild(bar);
+        }
+
+        return { teardown: teardown, refresh: function () { scan(); measure(); } };
     }
 
-    if (document.readyState === 'loading') {
-        document.addEventListener('DOMContentLoaded', init);
-    } else {
-        init();
-    }
+    var current = null;
+    window.VAFM_SCROLL3D = {
+        start: function () {
+            if (current || reduce || off) return false;
+            current = init();
+            return !!current;
+        },
+        stop: function () {
+            if (!current) return;
+            current.teardown();
+            current = null;
+        },
+        refresh: function () { if (current) current.refresh(); },
+        isRunning: function () { return !!current; }
+    };
 })();
